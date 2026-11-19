@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>The Quiet Return of Local-First Software - Field Notes</title>
+  <meta name="description" content="Why deterministic sync engines and embedded SQLite are reshaping personal software.">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Article",
+    "headline": "The Quiet Return of Local-First Software",
+    "author": {
+      "@type": "Person",
+      "name": "Marcus Lindqvist"
+    },
+    "datePublished": "2026-09-02",
+    "publisher": {
+      "@type": "Organization",
+      "name": "Field Notes"
+    }
+  }
+  </script>
+</head>
+<body>
+  <nav id="navigation">
+    <ul>
+      <li><a href="/essays">Essays</a></li>
+      <li><a href="/notes">Notes</a></li>
+      <li><a href="/colophon">Colophon</a></li>
+    </ul>
+  </nav>
+
+  <article>
+    <header>
+      <h1>The Quiet Return of Local-First Software</h1>
+      <time datetime="2026-09-02">September 2, 2026</time>
+    </header>
+
+    <p>
+      For over a decade, default application architecture treated the client device as a
+      stateless terminal. Every keystroke traversed a network round-trip before state was
+      considered durable, leaving users stranded whenever connectivity dropped or a cloud
+      service deprecated an endpoint.
+    </p>
+
+    <blockquote>
+      <p>
+        True ownership of digital work begins when your primary files live on a disk you
+        control, in a format you can inspect ten years from now.
+      </p>
+    </blockquote>
+
+    <h2>Sync Without Central Lock-In</h2>
+    <p>
+      Recent advances in conflict-free replicated data types (CRDTs) and lightweight SQLite
+      replication have removed the historic trade-off between offline speed and multi-device
+      collaboration. Applications can commit writes locally in sub-millisecond time and
+      reconcile state deltas opportunistically in the background.
+    </p>
+    <p>
+      We compiled a comparison of local storage engines in our
+      <a href="/research/sqlite-sync">SQLite sync benchmark report</a>, alongside a diagram
+      of the merge topology: <img src="diagrams/merge-graph.svg" alt="CRDT merge topology">.
+      Whether backed by plain Markdown files or an embedded relational store, local-first
+      tools consistently deliver instant startup, predictable privacy, and multi-decade
+      longevity.
+    </p>
+  </article>
+
+  <footer>
+    <p>Footer links: RSS Feed · Mastodon · Back to top</p>
+  </footer>
+</body>
+</html>

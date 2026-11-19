@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Zero-Copy Serialization in Modern Storage Engines | Systems Weekly</title>
+  <meta name="description" content="How modern storage engines eliminate allocation overhead using memory-mapped buffers and aligned page layouts.">
+  <meta name="author" content="Elena Vance">
+  <meta property="article:published_time" content="2026-04-15">
+  <meta property="og:site_name" content="Systems Weekly">
+  <meta property="og:title" content="Zero-Copy Serialization in Modern Storage Engines">
+</head>
+<body>
+  <header class="site-header">
+    <nav aria-label="Main navigation">
+      <a href="/">Home</a>
+      <a href="/archive">Archive</a>
+      <a href="/podcasts">Podcasts</a>
+      <a href="/subscribe">Subscribe</a>
+      <a href="/about">About</a>
+    </nav>
+    <div class="promo-banner">Subscribe now for 50% off annual memberships!</div>
+  </header>
+
+  <main>
+    <article class="post-content">
+      <h1>Zero-Copy Serialization in Modern Storage Engines</h1>
+      <p class="byline">By Elena Vance · Published April 15, 2026 · 8 min read</p>
+
+      <p>
+        Traditional database storage engines spend a surprising fraction of CPU time
+        copying bytes between kernel page caches, user-space buffers, and deserialized
+        in-memory objects. When throughput targets exceed several gigabytes per second
+        on NVMe devices, serialization overhead quickly becomes the primary bottleneck.
+      </p>
+
+      <h2>Why Classical Deserialization Hits a Wall</h2>
+      <p>
+        In a conventional page reader, fetching a single record requires allocating
+        heap objects for each string and nested array, validating UTF-8 boundaries,
+        and copying bytes out of the page frame. Even with arena allocators, pointer
+        chasing across fragmented heap structures degrades L1 and L2 cache locality.
+      </p>
+      <p>
+        By contrast, a <strong>zero-copy layout</strong> arranges fixed-width fields at
+        known offsets and stores variable-length payloads via relative offsets within the
+        same contiguous 4 KiB or 16 KiB page. Readers can inspect fields directly inside
+        the pinned buffer without allocating a single heap object. See our earlier guide on
+        <a href="/guides/page-layout">slotted page layouts</a> for background on offset tables.
+      </p>
+
+      <figure>
+        <img src="../assets/zero-copy-page.png" alt="Zero-copy slotted page layout diagram">
+        <figcaption>Figure 1: Direct offset reads from an aligned 16 KiB storage page.</figcaption>
+      </figure>
+
+      <h2>Designing an Aligned Record Format</h2>
+      <p>
+        To make direct memory access safe across architectures, every multi-byte integer
+        within the record header must respect natural alignment boundaries. We enforce three
+        invariants when writing a batch of records to disk:
+      </p>
+      <ul>
+        <li>All 64-bit timestamps and sequence numbers are aligned to 8-byte boundaries.</li>
+        <li>Variable-length slices store a 32-bit relative offset and a 32-bit length descriptor.</li>
+        <li>Checksums cover the entire frame header and payload using CRC32C hardware instructions.</li>
+      </ul>
+
+      <pre><code class="language-ts">interface RecordHeader {
+  sequenceId: bigint;
+  timestampNs: bigint;
+  payloadOffset: number;
+  payloadLength: number;
+}
+
+export function readPayloadSlice(buffer: Uint8Array, header: RecordHeader): Uint8Array {
+  return buffer.subarray(header.payloadOffset, header.payloadOffset + header.payloadLength);
+}</code></pre>
+
+      <h2>Benchmarking Throughput and Tail Latency</h2>
+      <p>
+        Across our production benchmarks scanning 500 million log entries, switching from
+        eager object allocation to zero-copy slice views reduced p99 query latency from
+        42.8 ms to 6.1 ms while cutting garbage-collection pause time to near zero. Memory
+        bandwidth utilization improved by 3.4x because prefetchers could stream sequential
+        cache lines directly from the memory-mapped segment.
+      </p>
+      <p>
+        Furthermore, coupling zero-copy reads with asynchronous <code>io_uring</code>
+        submission queues allows a single worker thread to saturate a PCIe Gen5 SSD without
+        context-switch penalties. Future posts in the <a href="./io-uring-series">storage series</a>
+        will cover registered ring buffers and direct DMA transfers in detail.
+      </p>
+      <p>
+        When migrating an existing engine, start with the hottest scan operators first:
+        predicate evaluation on unindexed columns, projection of large text blobs, and
+        streaming aggregations over time-series partitions. Those paths yield the largest
+        immediate reductions in CPU cycles per row while keeping external APIs stable.
+      </p>
+    </article>
+
+    <aside class="sidebar">
+      <h3>Newsletter</h3>
+      <p>Join 45,000 systems engineers receiving weekly deep dives.</p>
+      <div class="related-posts">
+        <h4>Related Articles</h4>
+        <ul>
+          <li><a href="/related/1">Understanding Linux Page Cache Eviction</a></li>
+          <li><a href="/related/2">B-Tree Compression Techniques</a></li>
+        </ul>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="site-footer">
+    <p>© 2026 Systems Weekly Media Inc. All rights reserved. Privacy Policy · Terms of Use · Cookie Preferences</p>
+  </footer>
+</body>
+</html>

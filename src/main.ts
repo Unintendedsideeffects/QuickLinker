@@ -10,6 +10,7 @@ import {
   requestUrl,
   moment,
 } from 'obsidian';
+import Defuddle from 'defuddle/full';
 
 declare const require: ((id: string) => unknown) | undefined;
 
@@ -61,11 +62,15 @@ const loadNodeAdapters = (): NodeAdapters => {
 
 const nodeAdapters = loadNodeAdapters();
 
-interface LinkMetadata {
+export interface LinkMetadata {
   url: string;
   title: string;
   description: string;
+  author?: string;
+  published?: string;
+  site?: string;
   text: string;
+  excerpt?: string;
   status: number;
 }
 
@@ -103,6 +108,8 @@ const DEFAULT_SETTINGS: DailyLinkClipperSettings = {
 
 const MAX_TITLE_LENGTH = 120;
 const MAX_DESCRIPTION_LENGTH = 500;
+const MIN_DEFUDDLE_CONTENT_LENGTH = 200;
+const CLASSIFICATION_EXCERPT_LENGTH = 400;
 
 export default class DailyLinkClipperPlugin extends Plugin {
   private settings: DailyLinkClipperSettings = DEFAULT_SETTINGS;
@@ -392,7 +399,7 @@ export default class DailyLinkClipperPlugin extends Plugin {
     }
   }
 
-  private extractMetadata(url: string, page: { status: number; html: string }): LinkMetadata {
+  public extractMetadata(url: string, page: { status: number; html: string }): LinkMetadata {
     const metadata: LinkMetadata = {
       url,
       title: url,
@@ -408,20 +415,62 @@ export default class DailyLinkClipperPlugin extends Plugin {
 
         if (doc) {
           const titleEl = doc.querySelector('title');
-          if (titleEl?.textContent) {
-            metadata.title = this.truncate(titleEl.textContent.trim(), MAX_TITLE_LENGTH);
-          }
+          const fallbackTitle = titleEl?.textContent?.trim()
+            ? this.truncate(titleEl.textContent.trim(), MAX_TITLE_LENGTH)
+            : '';
 
           const descriptionMeta = doc.querySelector('meta[name="description"], meta[property="og:description"]');
-          const description = descriptionMeta?.getAttribute('content');
-          if (description) {
-            metadata.description = this.truncate(description.trim(), MAX_DESCRIPTION_LENGTH);
+          const rawDescription = descriptionMeta?.getAttribute('content')?.trim() ?? '';
+          const fallbackDescription = rawDescription
+            ? this.truncate(rawDescription, MAX_DESCRIPTION_LENGTH)
+            : '';
+
+          let usedDefuddle = false;
+          try {
+            const parsed = new Defuddle(doc, { url, markdown: true }).parse();
+            const content = (parsed?.content ?? '').trim();
+
+            if (content.length >= MIN_DEFUDDLE_CONTENT_LENGTH) {
+              metadata.title = parsed.title?.trim()
+                ? this.truncate(parsed.title.trim(), MAX_TITLE_LENGTH)
+                : (fallbackTitle || this.truncate(url, MAX_TITLE_LENGTH));
+
+              metadata.description = parsed.description?.trim()
+                ? this.truncate(parsed.description.trim(), MAX_DESCRIPTION_LENGTH)
+                : fallbackDescription;
+
+              if (parsed.author?.trim()) {
+                metadata.author = parsed.author.trim();
+              }
+              if (parsed.published?.trim()) {
+                metadata.published = parsed.published.trim();
+              }
+              if (parsed.site?.trim()) {
+                metadata.site = parsed.site.trim();
+              }
+
+              metadata.text = content;
+              metadata.excerpt = this.toPlainText(content).slice(0, CLASSIFICATION_EXCERPT_LENGTH);
+              usedDefuddle = true;
+            }
+          } catch (defuddleError) {
+            console.error('Daily Link Clipper Defuddle extraction failed, falling back to innerText', defuddleError);
           }
 
-          const bodyText = doc.body?.innerText ?? '';
-          if (bodyText) {
-            const cleaned = bodyText.replace(/\s+/g, ' ').trim();
-            metadata.text = this.truncate(cleaned, this.settings.maxCharactersFromPage);
+          if (!usedDefuddle) {
+            if (fallbackTitle) {
+              metadata.title = fallbackTitle;
+            }
+            if (fallbackDescription) {
+              metadata.description = fallbackDescription;
+            }
+
+            const bodyText = this.getBodyInnerText(doc.body);
+            if (bodyText) {
+              const cleaned = bodyText.replace(/\s+/g, ' ').trim();
+              metadata.text = this.truncate(cleaned, this.settings.maxCharactersFromPage);
+              metadata.excerpt = metadata.text.slice(0, CLASSIFICATION_EXCERPT_LENGTH);
+            }
           }
         }
       } catch (error) {
@@ -440,6 +489,35 @@ export default class DailyLinkClipperPlugin extends Plugin {
     }
 
     return metadata;
+  }
+
+  private getBodyInnerText(body: HTMLElement | null | undefined): string {
+    if (!body) {
+      return '';
+    }
+    if (typeof body.innerText === 'string') {
+      return body.innerText;
+    }
+    const clone = body.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll('script, style, noscript').forEach((el) => el.remove());
+    return clone.textContent ?? '';
+  }
+
+  public toPlainText(markdown: string): string {
+    if (!markdown) {
+      return '';
+    }
+    return markdown
+      .replace(/```[\s\S]*?```/g, (block) => block.replace(/```[a-zA-Z0-9_-]*\n?/g, ' '))
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/\[\^[^\]]+\]:?/g, '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/^\s*>\s*\[![^\]]+\][+-]?\s*/gm, '')
+      .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+|---+\s*$)/gm, '')
+      .replace(/[*_~=`]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   private async classifyLink(metadata: LinkMetadata): Promise<'product' | 'article'> {
@@ -477,12 +555,13 @@ export default class DailyLinkClipperPlugin extends Plugin {
     return this.heuristicClassification(metadata);
   }
 
-  private composeClassificationPrompt(metadata: LinkMetadata): string {
+  public composeClassificationPrompt(metadata: LinkMetadata): string {
+    const excerpt = (metadata.excerpt ?? this.toPlainText(metadata.text)).slice(0, CLASSIFICATION_EXCERPT_LENGTH);
     const summary = [
       `URL: ${metadata.url}`,
       metadata.title ? `Title: ${metadata.title}` : '',
       metadata.description ? `Description: ${metadata.description}` : '',
-      metadata.text ? `Excerpt: ${metadata.text.slice(0, 400)}` : '',
+      excerpt ? `Excerpt: ${excerpt}` : '',
     ]
       .filter(Boolean)
       .join('\n');
@@ -547,13 +626,22 @@ export default class DailyLinkClipperPlugin extends Plugin {
     return `${value.slice(0, limit - 1)}…`;
   }
 
-  private buildNoteContent(metadata: LinkMetadata, category: 'product' | 'article', sourcePath: string): string {
+  public buildNoteContent(metadata: LinkMetadata, category: 'product' | 'article', sourcePath: string): string {
     const captured = moment().format('YYYY-MM-DD HH:mm');
     const tag = category === 'product' ? 'wishlist' : 'readinglist';
     const lines: string[] = [];
     lines.push('---');
     lines.push(`title: ${this.formatFrontmatterValue(metadata.title || metadata.url)}`);
     lines.push(`source: ${this.formatFrontmatterValue(metadata.url)}`);
+    if (metadata.author) {
+      lines.push(`author: ${this.formatFrontmatterValue(metadata.author)}`);
+    }
+    if (metadata.published) {
+      lines.push(`published: ${this.formatFrontmatterValue(metadata.published)}`);
+    }
+    if (metadata.site) {
+      lines.push(`site: ${this.formatFrontmatterValue(metadata.site)}`);
+    }
     lines.push(`captured: ${this.formatFrontmatterValue(captured)}`);
     lines.push(`category: ${this.formatFrontmatterValue(category)}`);
     lines.push(`tags: [${tag}]`);
